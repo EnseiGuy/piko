@@ -200,4 +200,8 @@ abstract class TimelineModelAccess {
     Object getAiDetectionSource(Object disclosure) {
         return null;
     }
+    // Non-abstract so existing implementations (tests) keep compiling.
+    Object getQuotedAuthorVerifiedType(Object post) { return null; }
+    String getQuotedAuthorId(Object post) { return null; }
+    String getQuotedAuthorScreenName(Object post) { return null; }
 }

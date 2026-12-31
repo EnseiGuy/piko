@@ -27,6 +27,7 @@ import app.morphe.patcher.patch.patch
 import app.morphe.patcher.string
 import app.morphe.patcher.util.getReference
 import app.morphe.patcher.util.p0Register
+import com.android.tools.smali.dexlib2.AccessFlags
 import com.android.tools.smali.dexlib2.Opcode
 import com.android.tools.smali.dexlib2.iface.Method
 import com.android.tools.smali.dexlib2.iface.reference.FieldReference
@@ -72,6 +73,10 @@ private data class ResolvedPostTextModels(
     val postResultField: FieldReference,
     val contextualPostDescriptor: String,
     val contextualCanonicalPost: ModelFieldAccessor,
+    val quotedPost: ModelFieldAccessor,
+    val quotedPostDescriptor: String,
+    /** Null when the quoted post is typed as a contextual post or an interface of it. */
+    val quotedCanonicalPost: ModelFieldAccessor?,
     val canonicalPostDescriptor: String,
     val repliedPostIdField: FieldReference,
     val entityListField: FieldReference,
@@ -118,6 +123,28 @@ private fun resolvePostTextModels(
             "contextual canonical post",
         )
     postClass.requirePublicFields(listOf(postResultField))
+
+    val contextualToString = requireExactlyOne(
+        "NewX contextual post toString",
+        contextualPostClass.methods.filter {
+            it.name == "toString" && it.returnType == STRING_DESCRIPTOR && it.parameterTypes.isEmpty()
+        },
+    )
+    val quotedPostField = contextualToString.fieldForToStringLabel(", quotedPost=")
+    val quotedPostAccessor = contextualPostClass.resolveFieldAccessor(quotedPostField, "quoted post")
+    val quotedClass = classDefByOrNull(quotedPostField.type)
+        ?: throw PatchException("NewX quoted-post class was not found: $quotedPostField")
+    val quotedCanonicalPostAccessor =
+        if (quotedPostField.type == postModels.contextualPostDescriptor ||
+            AccessFlags.INTERFACE.isSet(quotedClass.accessFlags)
+        ) {
+            null
+        } else {
+            val field = quotedClass.fields.singleOrNull {
+                !AccessFlags.STATIC.isSet(it.accessFlags) && it.type == postModels.canonicalPostDescriptor
+            } ?: throw PatchException("Unsupported NewX quoted-post model: $quotedClass")
+            mutableClassDefBy(quotedPostField.type).resolveFieldAccessor(field, "quoted canonical post")
+        }
 
     val canonicalPostDescriptor = postModels.canonicalPostDescriptor
     val canonicalPostClass = mutableClassDefBy(canonicalPostDescriptor)
@@ -184,6 +211,9 @@ private fun resolvePostTextModels(
         postResultField = postResultField,
         contextualPostDescriptor = postModels.contextualPostDescriptor,
         contextualCanonicalPost = contextualCanonicalPostAccessor,
+        quotedPost = quotedPostAccessor,
+        quotedPostDescriptor = quotedPostField.type,
+        quotedCanonicalPost = quotedCanonicalPostAccessor,
         canonicalPostDescriptor = canonicalPostDescriptor,
         repliedPostIdField = repliedPostIdField,
         entityListField = entityListField,
@@ -318,6 +348,7 @@ private fun patchPostTextBridges(
     fun patchContextualBridge(
         name: String,
         returnType: String,
+        quoted: Boolean = false,
         body: Block.(workRegister: Int) -> Unit,
     ) {
         filterClass.replaceBridge(
@@ -333,7 +364,22 @@ private fun patchPostTextBridges(
             instanceOf(1, work, postTextModels.contextualPostDescriptor)
             ifEqz(1, Target.Local(NO_CONTEXTUAL_LABEL))
             checkCast(work, postTextModels.contextualPostDescriptor)
-            readModelAccessor(postTextModels.contextualCanonicalPost, work)
+            if (quoted) {
+                readModelAccessor(postTextModels.quotedPost, work)
+                ifEqz(work, Target.Local(NULL_VALUE_LABEL))
+                val canonical = postTextModels.quotedCanonicalPost
+                if (canonical == null) {
+                    instanceOf(1, work, postTextModels.contextualPostDescriptor)
+                    ifEqz(1, Target.Local(NULL_VALUE_LABEL))
+                    checkCast(work, postTextModels.contextualPostDescriptor)
+                    readModelAccessor(postTextModels.contextualCanonicalPost, work)
+                } else {
+                    checkCast(work, postTextModels.quotedPostDescriptor)
+                    readModelAccessor(canonical, work)
+                }
+            } else {
+                readModelAccessor(postTextModels.contextualCanonicalPost, work)
+            }
             checkCast(work, postTextModels.canonicalPostDescriptor)
             body(work)
             returnObject(work)
@@ -353,28 +399,30 @@ private fun patchPostTextBridges(
         checkCast(work, postTextModels.entityListField.type)
         iget(work, work, postTextModels.mentionsField)
     }
-    patchContextualBridge("getPostAuthorScreenName", STRING_DESCRIPTOR) { work ->
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(NULL_VALUE_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorScreenNameGetter, work)
-        moveResult(work, STRING_DESCRIPTOR)
-    }
-    patchContextualBridge("getPostAuthorVerifiedType", OBJECT_DESCRIPTOR) { work ->
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(NULL_VALUE_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorVerifiedTypeGetter, work)
-        moveResult(work, OBJECT_DESCRIPTOR)
-    }
-    patchContextualBridge("getPostAuthorId", STRING_DESCRIPTOR) { work ->
-        iget(work, work, postTextModels.authorField)
-        ifEqz(work, Target.Local(NULL_VALUE_LABEL))
-        checkCast(work, postTextModels.authorField.type)
-        invokeInterface(postTextModels.authorIdGetter, work)
-        moveResult(work, OBJECT_DESCRIPTOR)
-        ifEqz(work, Target.Local(NULL_VALUE_LABEL))
-        invokeVirtual(methodReference(OBJECT_TO_STRING_DESCRIPTOR), work)
-        moveResult(work, STRING_DESCRIPTOR)
+    for ((prefix, quoted) in listOf("Post" to false, "Quoted" to true)) {
+        patchContextualBridge("get${prefix}AuthorScreenName", STRING_DESCRIPTOR, quoted) { work ->
+            iget(work, work, postTextModels.authorField)
+            ifEqz(work, Target.Local(NULL_VALUE_LABEL))
+            checkCast(work, postTextModels.authorField.type)
+            invokeInterface(postTextModels.authorScreenNameGetter, work)
+            moveResult(work, STRING_DESCRIPTOR)
+        }
+        patchContextualBridge("get${prefix}AuthorVerifiedType", OBJECT_DESCRIPTOR, quoted) { work ->
+            iget(work, work, postTextModels.authorField)
+            ifEqz(work, Target.Local(NULL_VALUE_LABEL))
+            checkCast(work, postTextModels.authorField.type)
+            invokeInterface(postTextModels.authorVerifiedTypeGetter, work)
+            moveResult(work, OBJECT_DESCRIPTOR)
+        }
+        patchContextualBridge("get${prefix}AuthorId", STRING_DESCRIPTOR, quoted) { work ->
+            iget(work, work, postTextModels.authorField)
+            ifEqz(work, Target.Local(NULL_VALUE_LABEL))
+            checkCast(work, postTextModels.authorField.type)
+            invokeInterface(postTextModels.authorIdGetter, work)
+            moveResult(work, OBJECT_DESCRIPTOR)
+            ifEqz(work, Target.Local(NULL_VALUE_LABEL))
+            invokeVirtual(methodReference(OBJECT_TO_STRING_DESCRIPTOR), work)
+            moveResult(work, STRING_DESCRIPTOR)
+        }
     }
 }
