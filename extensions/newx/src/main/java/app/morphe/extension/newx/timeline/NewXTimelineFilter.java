@@ -114,6 +114,15 @@ public final class NewXTimelineFilter {
         @Override String getPostAuthorId(Object post) {
             return NewXTimelineFilter.getPostAuthorId(post);
         }
+        @Override Object getQuotedAuthorVerifiedType(Object post) {
+            return NewXTimelineFilter.getQuotedAuthorVerifiedType(post);
+        }
+        @Override String getQuotedAuthorId(Object post) {
+            return NewXTimelineFilter.getQuotedAuthorId(post);
+        }
+        @Override String getQuotedAuthorScreenName(Object post) {
+            return NewXTimelineFilter.getQuotedAuthorScreenName(post);
+        }
         @Override Object getContentDisclosure(Object post) { return NewXTimelineFilter.getContentDisclosure(post); }
         @Override boolean hasAiGeneratedDisclosure(Object disclosure) {
             return NewXTimelineFilter.hasAiGeneratedDisclosure(disclosure);
@@ -968,7 +977,8 @@ private static Object filterTimelineItems(
                     && !verifiedTypesToHide.isEmpty();
             if (needKeyword || needVerifiedAuthor) {
                 try {
-                    if (needVerifiedAuthor && isVerifiedAuthorToHide(item, verifiedTypesToHide, whitelist, modelAccess)) {
+                    if (needVerifiedAuthor && (isVerifiedAuthorToHide(item, verifiedTypesToHide, whitelist, modelAccess)
+                            || isQuotedAuthorToHide(item, verifiedTypesToHide, whitelist, modelAccess))) {
                         return FilterResult.removeVerified();
                     }
                     String textForFilter = needContentKeyword ? modelAccess.getPostTextForFilter(item) : null;
@@ -1004,6 +1014,21 @@ private static Object filterTimelineItems(
             );
         }
         return FilterResult.keep(item);
+    }
+
+    private static boolean isQuotedAuthorToHide(
+            Object post,
+            Set<String> verifiedTypesToHide,
+            Set<String> whitelist,
+            TimelineModelAccess modelAccess
+    ) {
+        Object verifiedType = modelAccess.getQuotedAuthorVerifiedType(post);
+        if (!(verifiedType instanceof Enum<?> enumType)) return false;
+        if (!verifiedTypesToHide.contains(enumType.name())) return false;
+        return whitelist == null || whitelist.isEmpty() || !VerifiedAccountWhitelistStore.matches(
+                whitelist,
+                modelAccess.getQuotedAuthorId(post),
+                modelAccess.getQuotedAuthorScreenName(post));
     }
 
     private static boolean isVerifiedAuthorToHide(
@@ -1624,6 +1649,15 @@ private static Object filterTimelineItems(
     }
 
     private static String getPostAuthorId(Object post) {
+        return null;
+    }
+    private static Object getQuotedAuthorVerifiedType(Object post) {
+        return null;
+    }
+    private static String getQuotedAuthorId(Object post) {
+        return null;
+    }
+    private static String getQuotedAuthorScreenName(Object post) {
         return null;
     }
 
